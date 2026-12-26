@@ -51,6 +51,11 @@ public enum AppPaths {
         facesDir.appendingPathComponent("identities.json")
     }
 
+    /// `~/Library/Application Support/VisionSight/.setup_completed`
+    public static var setupCompletedFile: URL {
+        appDataDir.appendingPathComponent(".setup_completed")
+    }
+
     // MARK: - Directory Creation
 
     /// Create all necessary directories if they don't already exist.
