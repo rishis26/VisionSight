@@ -10,72 +10,91 @@ struct SecurityView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                Text("System Security & Keychain")
-                    .font(.system(size: 28, weight: .bold))
+            VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Security")
+                        .font(.system(size: 26, weight: .bold))
+                    Text("Manage your login password in the macOS Keychain and biometric storage.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
 
-                // Keychain Entry Section
+                // ── Keychain Credentials ──────────────────────────────────────
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Image(systemName: "key.fill")
-                            .foregroundStyle(.blue)
-                        Text("HARDWARE KEYCHAIN ENCLAVE")
-                            .font(.caption.bold())
-                            .foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        Text("Keychain Credentials")
+                            .font(.system(size: 14, weight: .semibold))
+                        Spacer()
+                        if appState.keychainPasswordExists && (appState.keychainAccessible || !appState.keychainCheckCompleted) {
+                            Label(appState.keychainAccessible ? "Authorized" : "Configured", systemImage: "checkmark.shield.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.green)
+                        } else if appState.keychainPasswordExists && appState.keychainCheckCompleted {
+                            Label("Re-Save Required", systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.orange)
+                        }
                     }
 
-                    Text("VisionSight encrypts your Mac login password directly in the macOS Keychain using Apple's Security framework. It is strictly localized to your machine and never leaves memory or touches disk.")
+                    Text("Your Mac login password is stored locally in the encrypted system Keychain and never written to app files.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
 
-                    SecureField("Enter Mac Login Password...", text: $newPassword)
-                        .textFieldStyle(.roundedBorder)
-
-                    Button("Save to Keychain") {
-                        savePassword()
+                    if appState.keychainPasswordExists && appState.keychainCheckCompleted && !appState.keychainAccessible {
+                        InlineFeedbackBanner(
+                            message: "An older build created this entry. Save your password below so the current build owns it.",
+                            style: .warning
+                        )
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(newPassword.isEmpty)
+
+                    SecureField("Mac Login Password", text: $newPassword)
+                        .liquidGlassField()
+
+                    HStack(spacing: 10) {
+                        Button("Save Password") {
+                            savePassword()
+                        }
+                        .liquidGlassButton(prominent: true, tint: .blue)
+                        .disabled(newPassword.isEmpty)
+
+                        if appState.keychainPasswordExists && appState.keychainCheckCompleted && !appState.keychainAccessible {
+                            Button("Request Keychain Access") {
+                                appState.reloadKeychainCredential()
+                            }
+                            .liquidGlassButton()
+                        }
+                    }
 
                     if let status = saveStatus {
-                        Text(status)
-                            .font(.caption)
-                            .foregroundStyle(isError ? .red : .green)
+                        InlineFeedbackBanner(message: status, style: isError ? .error : .success)
                     }
                 }
-                .padding(20)
-                .background(Color(nsColor: .controlBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .liquidGlassCard()
 
-                // Danger Zone
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Image(systemName: "exclamationmark.octagon.fill")
-                            .foregroundStyle(.red)
-                        Text("DANGER ZONE")
-                            .font(.caption.bold())
-                            .foregroundStyle(.red)
-                    }
+                // ── Reset Data ────────────────────────────────────────────────
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Reset VisionSight")
+                        .font(.system(size: 14, weight: .semibold))
 
-                    Text("Resetting erases all enrolled face profiles, audit logs, and your saved Mac password from the Keychain.")
+                    Text("Erase all enrolled face profiles, audit logs, and your saved Mac password from the Keychain.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
 
-                    Button("Reset All Biometric & Keychain Data", role: .destructive) {
+                    Button("Reset All Data", role: .destructive) {
                         showResetConfirmation = true
                     }
-                    .buttonStyle(.bordered)
+                    .liquidGlassButton(tint: .red)
                 }
-                .padding(20)
-                .background(Color(nsColor: .controlBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .liquidGlassCard()
 
                 Spacer()
             }
-            .padding(30)
+            .frame(maxWidth: 900, alignment: .leading)
+            .padding(28)
+            .frame(maxWidth: .infinity)
         }
         .confirmationDialog(
-            "Are you sure you want to reset all data?",
+            "Are you sure you want to reset all VisionSight data?",
             isPresented: $showResetConfirmation,
             titleVisibility: .visible
         ) {
@@ -84,17 +103,19 @@ struct SecurityView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This will permanently delete your Keychain password and enrolled facial identities.")
+            Text("This will permanently delete your stored Keychain password and all enrolled face profiles.")
         }
     }
 
     private func savePassword() {
         guard !newPassword.isEmpty else { return }
         do {
-            try KeychainManager.save(password: newPassword)
+            let saved = newPassword
+            try KeychainManager.save(password: saved)
             newPassword = ""
-            saveStatus = "Password securely saved to Apple Keychain!"
+            saveStatus = "Password securely saved to Apple Keychain."
             isError = false
+            appState.markKeychainSaved(password: saved)
             appState.refreshPermissions()
         } catch {
             saveStatus = "Failed to save password: \(error.localizedDescription)"
@@ -103,12 +124,13 @@ struct SecurityView: View {
     }
 
     private func resetAll() {
+        UserDefaults.standard.removeObject(forKey: "VisionSight.hasCompletedSetup")
         try? KeychainManager.delete()
         try? FileManager.default.removeItem(at: AppPaths.appDataDir)
         AppPaths.ensureDirectoriesExist()
         appState.refreshIdentities()
         appState.refreshPermissions()
-        saveStatus = "All VisionSight data erased."
+        saveStatus = "All biometric and Keychain data erased."
         isError = false
     }
 }
