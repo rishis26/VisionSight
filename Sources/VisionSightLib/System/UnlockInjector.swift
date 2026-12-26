@@ -42,12 +42,12 @@ enum UnlockInjector {
         // 1. Press Shift to wake the password field without injecting a space.
         postKey(keyCode: kVK_Shift, keyDown: true, source: source, tap: tap)
         postKey(keyCode: kVK_Shift, keyDown: false, source: source, tap: tap)
-        usleep(50_000) // 50ms — give the login window time to focus the field
+        usleep(150_000) // 150ms — give macOS login window time to focus the password box
 
         // 2. Type each character of the password.
         for character in password {
             typeCharacter(character, source: source, tap: tap)
-            usleep(3_000) // 3ms between key events
+            usleep(2_000) // 2ms between key events
         }
 
         // 3. Brief pause, then press Return to submit.
