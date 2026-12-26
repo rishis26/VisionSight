@@ -21,7 +21,7 @@
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
-    <true/>
+    <false/>
     <key>NSCameraUsageDescription</key>
     <string>VisionSight uses the camera to verify your identity and automatically unlock your Mac.</string>
     <key>NSHighResolutionCapable</key>
