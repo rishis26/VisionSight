@@ -27,7 +27,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "VisionSightApp",
-            dependencies: ["VisionSightLib"]
+            dependencies: ["VisionSightLib"],
+            resources: [
+                .process("Resources")
+            ]
         ),
         .executableTarget(
             name: "vs",
