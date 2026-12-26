@@ -2,6 +2,7 @@ import Foundation
 import VisionSightLib
 import CoreGraphics
 import Vision
+import AVFoundation
 
 @main
 struct VSCLI {
@@ -22,14 +23,14 @@ struct VSCLI {
             listIdentities()
         case "register":
             if args.count < 3 {
-                print("❌ Error: Name required.")
+                print("Error: Name required.")
                 print("Usage: vs register <name>")
                 exit(1)
             }
             await registerFace(name: args[2])
         case "remove", "delete":
             if args.count < 3 {
-                print("❌ Error: Name required.")
+                print("Error: Name required.")
                 print("Usage: vs remove <name>")
                 exit(1)
             }
@@ -82,13 +83,22 @@ struct VSCLI {
         let isLocked = monitor.isScreenLocked()
         let identities = IdentityStore.loadAll()
         let hasPassword = KeychainManager.exists()
+        let devices = CameraController.availableDevices()
+
+        let config = Configuration.load()
 
         print("═══════════════════════════════════════")
         print("  VisionSight System Status (Native)   ")
         print("═══════════════════════════════════════")
-        print("Screen Locked:       \(isLocked ? "🔒 YES" : "🔓 NO")")
-        print("Keychain Password:   \(hasPassword ? "✅ Configured" : "❌ Missing (run 'vs setup')")")
-        print("Camera Authorized:   \(CameraController.isAuthorized ? "✅ Yes" : "❌ No")")
+        print("Screen Locked:       \(isLocked ? "YES" : "NO")")
+        print("Keychain Password:   \(hasPassword ? "Configured" : "Missing (run 'vs setup')")")
+        print("Camera Authorized:   \(CameraController.isAuthorized ? "Yes" : "No")")
+        print("Require Attention:   \(config.requireAttention ? "Enabled" : "Disabled")")
+        print("Anti-Spoofing:       \(config.antiSpoofing ? "Enabled" : "Disabled")")
+        print("Cameras Detected:    \(devices.count)")
+        for (i, d) in devices.enumerated() {
+            print("  [\(i)] \(d.localizedName)")
+        }
         print("Identities Enrolled: \(identities.count)")
         for id in identities {
             print("  • \(id.name)")
@@ -104,210 +114,260 @@ struct VSCLI {
         }
         print("Registered Identities (\(identities.count)):")
         for id in identities {
-            print("  - \(id.name) (enrolled: \(id.registeredAt.formatted()))")
+            let tier = id.isHighSecurityV2 ? "v2 Geometry Lock" : "v1 Legacy — re-enroll recommended"
+            print("  - \(id.name) [\(tier)] (enrolled: \(id.registeredAt.formatted(date: .abbreviated, time: .shortened)))")
         }
     }
 
     static func registerFace(name: String) async {
-        print("📸 Preparing to register face for '\(name)'...")
+        let config = Configuration.load()
+        print("Preparing to register face for '\(name)'...")
         print("Position yourself in front of the camera and look directly at the lens.")
         print("Press Enter when ready...")
         _ = readLine()
 
-        print("Opening camera...")
+        print("1/3 Opening camera & warming up sensor (3-frame burst)...")
         let camera = CameraController()
-        guard let pixelBuffer = camera.capturePhoto() else {
-            print("❌ Error: Failed to capture camera frame.")
+        let buffers = await camera.captureBurstBuffers(
+            cameraIndex: config.cameraIndex,
+            count: 3,
+            warmupFrames: 12,
+            timeoutSeconds: 6.0
+        )
+        guard !buffers.isEmpty else {
+            print("Error: Failed to capture camera frame. Ensure camera permission is granted in System Settings.")
             return
         }
-        camera.stop()
 
-        print("Analyzing facial features with Apple Vision...")
+        print("2/3 Extracting 16-point craniofacial geometry & roll-aligned template...")
         let engine = FaceEngine()
+        let liveness = LivenessDetector()
         do {
-            let faces = try engine.detectFaces(in: pixelBuffer)
-            if faces.isEmpty {
-                print("❌ Error: No face detected. Check lighting and position.")
-                return
-            }
-            if faces.count > 1 {
-                print("❌ Error: Multiple faces detected (\(faces.count)). Only one face allowed.")
-                return
-            }
-
-            guard let featurePrint = try engine.generateFeaturePrint(from: pixelBuffer, face: faces[0]) else {
-                print("❌ Error: Could not generate face embedding.")
-                return
-            }
-
-            let identity = try Identity(name: name, featurePrint: featurePrint)
+            let identity = try engine.enrollIdentity(
+                name: name,
+                sampleBuffers: buffers,
+                liveness: liveness,
+                requireAttention: config.requireAttention,
+                antiSpoofing: config.antiSpoofing
+            )
+            print("3/3 Saving high-security v2 biometric profile...")
             try IdentityStore.register(identity)
-            print("✅ Success! Identity '\(name)' securely registered.")
+            print("Success: Identity '\(name)' registered with 16-point Geometry Lock.")
         } catch {
-            print("❌ Registration failed: \(error.localizedDescription)")
+            print("Registration failed: \(error.localizedDescription)")
         }
     }
 
     static func removeIdentity(name: String) {
         do {
             try IdentityStore.remove(named: name)
-            print("✅ Identity '\(name)' removed.")
+            print("Identity '\(name)' removed.")
         } catch {
-            print("❌ Failed to remove identity: \(error.localizedDescription)")
+            print("Failed to remove identity: \(error.localizedDescription)")
         }
     }
 
     static func testRecognition() async {
         let identities = IdentityStore.loadAll()
         guard !identities.isEmpty else {
-            print("❌ No registered identities. Run 'vs register <name>' first.")
+            print("No registered identities. Run 'vs register <name>' first.")
             return
         }
 
-        print("👁️ Starting face recognition test (look at the camera)...")
+        let config = Configuration.load()
+        print("Starting dual-factor face recognition test (look at the camera)...")
+        print("Capturing frame...")
         let camera = CameraController()
-        guard let pixelBuffer = camera.capturePhoto() else {
-            print("❌ Camera error.")
+        guard let pixelBuffer = await camera.capturePhotoAsync(
+            cameraIndex: config.cameraIndex,
+            warmupFrames: 12,
+            timeoutSeconds: 6.0
+        ) else {
+            print("Camera error: Failed to acquire frame.")
             return
         }
-        camera.stop()
 
         let engine = FaceEngine()
-        let config = Configuration.load()
+        let liveness = LivenessDetector()
+        let tolerance = Float(config.tolerance)
         do {
-            let faces = try engine.detectFaces(in: pixelBuffer)
-            guard let firstFace = faces.first else {
-                print("⚠️ No face found in frame.")
-                return
-            }
+            let verdict = try engine.verifyFrame(
+                pixelBuffer: pixelBuffer,
+                liveness: liveness,
+                identities: identities,
+                tolerance: tolerance,
+                requireAttention: config.requireAttention,
+                antiSpoofing: config.antiSpoofing,
+                allowMultipleFaces: false
+            )
 
-            guard let featurePrint = try engine.generateFeaturePrint(from: pixelBuffer, face: firstFace) else {
-                print("⚠️ Could not generate feature print.")
-                return
-            }
-
-            if let match = engine.match(featurePrint: featurePrint, against: identities, tolerance: Float(config.tolerance)) {
-                print("✅ Authenticated as: \(match.name) (Confidence Distance: \(String(format: "%.3f", match.distance)))")
-            } else {
-                print("❌ Face detected but does not match any registered identity.")
+            switch verdict {
+            case .matched(let match):
+                print("Authenticated as: '\(match.name)'")
+                print("   Feature Distance: \(String(format: "%.4f", match.distance)) (Threshold: \(String(format: "%.2f", tolerance)))")
+                if let geo = match.geometryDistance {
+                    print("   Geometry RMS:     \(String(format: "%.4f", geo))")
+                }
+            case .noFace:
+                print("No face found in frame.")
+            case .multipleFaces(let count):
+                print("Multiple faces detected (\(count)). Frame only one person.")
+            case .rejected(let reason):
+                print("Attention / Anti-Spoofing Check: \(reason)")
+            case .unrecognized(let closest, let dist, let geo):
+                print("Face detected but does not match within threshold.")
+                if let closest, let dist {
+                    let geoText = geo.map { String(format: ", Geometry RMS: %.4f", $0) } ?? ""
+                    print("   Closest match: '\(closest)' (Feature: \(String(format: "%.4f", dist))\(geoText), Threshold: \(String(format: "%.2f", tolerance)))")
+                }
             }
         } catch {
-            print("❌ Recognition error: \(error.localizedDescription)")
+            print("Recognition error: \(error.localizedDescription)")
         }
     }
 
     static func setupKeychainPassword() {
         print("═══════════════════════════════════════")
-        print("  🔐 VisionSight Hardware Keychain Setup")
+        print("  VisionSight Hardware Keychain Setup")
         print("═══════════════════════════════════════")
         print("Enter your Mac Login Password to enable biometric auto-unlock.")
         print("Stored natively in Apple Keychain (never touches disk/argv):")
 
         guard let pass = String(validatingUTF8: getpass("Password: ")) else {
-            print("❌ Invalid password.")
+            print("Invalid password.")
             return
         }
 
         guard !pass.isEmpty else {
-            print("❌ Password cannot be empty.")
+            print("Password cannot be empty.")
             return
         }
 
         do {
             try KeychainManager.save(password: pass)
-            print("✅ Password successfully saved into macOS Keychain!")
+            print("Password saved into macOS Keychain.")
         } catch {
-            print("❌ Failed to save password: \(error.localizedDescription)")
+            print("Failed to save password: \(error.localizedDescription)")
         }
     }
 
     static func handleConfig(_ args: [String]) {
         var config = Configuration.load()
-        if args.isEmpty || args[0] == "list" {
+
+        if args.isEmpty {
             print("Current Configuration:")
-            print("  Camera Index:     \(config.cameraIndex)")
-            print("  Tolerance:        \(config.tolerance)")
-            print("  Auto Unlock:      \(config.autoUnlock)")
-            print("  Cooldown:         \(config.cooldownSeconds)s")
-            print("  Scan Timeout:     \(config.scanTimeoutSeconds)s")
-            print("  Resolution:       \(config.resolution.rawValue)")
-        } else if args[0] == "set" && args.count >= 3 {
-            let key = args[1].lowercased()
-            let val = args[2]
+            print("  tolerance:           \(config.tolerance)")
+            print("  autoUnlock:          \(config.autoUnlock)")
+            print("  requireAttention:    \(config.requireAttention)")
+            print("  antiSpoofing:        \(config.antiSpoofing)")
+            print("  cooldownSeconds:     \(config.cooldownSeconds)")
+            print("  scanTimeoutSeconds:  \(config.scanTimeoutSeconds)")
+            print("  resolution:          \(config.resolution.rawValue)")
+            print("  cameraIndex:         \(config.cameraIndex)")
+            return
+        }
 
-            switch key {
-            case "camera":
-                if let idx = Int(val) { config.cameraIndex = idx }
-            case "tolerance":
-                if let tol = Double(val) { config.tolerance = tol }
-            case "autounlock", "auto_unlock":
-                config.autoUnlock = (val.lowercased() == "true" || val == "1")
-            case "cooldown":
-                if let s = Int(val) { config.cooldownSeconds = s }
-            case "timeout":
-                if let t = Int(val) { config.scanTimeoutSeconds = t }
-            case "resolution":
-                if let res = Configuration.Resolution(rawValue: val) { config.resolution = res }
-            default:
-                print("Unknown config key: \(key)")
-                return
-            }
+        guard args.count >= 2 else {
+            print("Usage: vs config <key> <value>")
+            return
+        }
 
-            try? config.save()
-            print("✅ Config updated: \(key) = \(val)")
+        let key = args[0].lowercased()
+        let value = args[1]
+
+        switch key {
+        case "tolerance":
+            if let val = Double(value) { config.tolerance = val }
+        case "autounlock":
+            config.autoUnlock = (value.lowercased() == "true" || value == "1")
+        case "attention":
+            config.requireAttention = (value.lowercased() == "true" || value == "1")
+        case "antispoofing":
+            config.antiSpoofing = (value.lowercased() == "true" || value == "1")
+        case "cooldown":
+            if let val = Int(value) { config.cooldownSeconds = val }
+        case "timeout":
+            if let val = Int(value) { config.scanTimeoutSeconds = val }
+        case "camera":
+            if let val = Int(value) { config.cameraIndex = val }
+        default:
+            print("Unknown config key: \(key)")
+            return
+        }
+
+        do {
+            try config.save()
+            print("Configuration updated.")
+        } catch {
+            print("Failed to save configuration: \(error.localizedDescription)")
         }
     }
 
     static func viewLogs() {
         let logUrl = AppPaths.logFile
-        guard FileManager.default.fileExists(atPath: logUrl.path),
-              let content = try? String(contentsOf: logUrl, encoding: .utf8) else {
-            print("No log file found.")
+        guard FileManager.default.fileExists(atPath: logUrl.path) else {
+            print("No log file found at \(logUrl.path)")
             return
         }
-        let lines = content.components(separatedBy: .newlines)
-        print("Recent logs (last 20 lines):")
-        for line in lines.suffix(20) where !line.isEmpty {
-            print(line)
+
+        do {
+            let content = try String(contentsOf: logUrl, encoding: .utf8)
+            let lines = content.components(separatedBy: "\n").filter { !$0.isEmpty }
+            let lastLines = lines.suffix(30)
+            print("Recent Daemon Logs (\(logUrl.path)):")
+            print("──────────────────────────────────────────")
+            for line in lastLines {
+                print(line)
+            }
+        } catch {
+            print("Error reading logs: \(error.localizedDescription)")
         }
     }
 
     static func launchGUI() {
+        // Send distributed notification to wake running app if active
         DistributedNotificationCenter.default().postNotificationName(
             NSNotification.Name("com.visionsight.show_gui"),
             object: nil,
             userInfo: nil,
             deliverImmediately: true
         )
-        print("Signal sent to bring VisionSight GUI to front.")
+
+        // Also open app bundle if it exists
+        let appBundle = URL(fileURLWithPath: "VisionSight.app")
+        if FileManager.default.fileExists(atPath: appBundle.path) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            process.arguments = [appBundle.path]
+            try? process.run()
+            print("Opened VisionSight.app")
+        } else {
+            print("VisionSight.app bundle not found in current directory. Run 'make app' first.")
+        }
     }
 
     static func installGlobal() {
-        let execUrl = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
-        let dest = "/usr/local/bin/vs"
-        print("Installing vs binary to \(dest)...")
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
-        task.arguments = ["cp", "-f", execUrl.path, dest]
-        try? task.run()
-        task.waitUntilExit()
-        if task.terminationStatus == 0 {
-            print("✅ 'vs' CLI installed globally. Run 'vs' anywhere!")
-        } else {
-            print("⚠️ Install failed (exit code \(task.terminationStatus)).")
-        }
+        let src = URL(fileURLWithPath: CommandLine.arguments[0])
+        let dest = URL(fileURLWithPath: "/usr/local/bin/vs")
+        print("Installing \(src.path) -> \(dest.path)...")
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+        proc.arguments = ["cp", src.path, dest.path]
+        try? proc.run()
+        proc.waitUntilExit()
+        print("Installed globally as 'vs'.")
     }
 
     static func uninstallAll() {
-        print("Type 'uninstall' to confirm deletion of all VisionSight data:")
-        guard let confirmation = readLine(), confirmation.trimmingCharacters(in: .whitespaces).lowercased() == "uninstall" else {
-            print("Cancelled.")
+        print("Warning: This will delete all enrolled biometric identities and VisionSight data.")
+        print("Type 'CONFIRM' to proceed:")
+        guard let response = readLine(), response == "CONFIRM" else {
+            print("Aborted.")
             return
         }
 
-        try? KeychainManager.delete()
-        try? FileManager.default.removeItem(at: AppPaths.appDataDir)
-        print("✅ Keychain and app data erased.")
+        _ = try? KeychainManager.delete()
+        _ = try? FileManager.default.removeItem(at: AppPaths.appDataDir)
+        print("All VisionSight data wiped.")
     }
 }
-
