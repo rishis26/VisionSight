@@ -40,15 +40,21 @@ public final class AppState: ObservableObject {
     @Published public var cameraAuthorized: Bool = false
     @Published public var accessibilityAuthorized: Bool = false
     @Published public var keychainPasswordExists: Bool = false
+    @Published public var keychainAccessible: Bool = false
+    @Published public var keychainCheckCompleted: Bool = false
+    @Published public var keychainErrorMessage: String?
 
     @Published public var currentStatusMessage: String = ""
 
-    // MARK: - Subsystems (internal, not for views)
+    /// Callback invoked on the main thread shortly after Face ID unlocks the Mac.
+    public var onUnlockSucceeded: ((_ userName: String, _ durationSeconds: Double) -> Void)?
 
-    let lockMonitor = LockMonitor()
-    let cameraController = CameraController()
-    let faceEngine = FaceEngine()
-    let livenessDetector = LivenessDetector()
+    // MARK: - Subsystems
+
+    public let lockMonitor = LockMonitor()
+    public let cameraController = CameraController()
+    public let faceEngine = FaceEngine()
+    public let livenessDetector = LivenessDetector()
     private(set) var daemon: DaemonController?
 
     // MARK: - Lifecycle
@@ -89,6 +95,32 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// Re-verify and pre-warm the stored Keychain password in the active daemon.
+    public func reloadKeychainCredential() {
+        if let daemon {
+            daemon.prewarmKeychain()
+        } else {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let result = KeychainManager.retrieveWithDiagnostics()
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.keychainCheckCompleted = true
+                    self.keychainAccessible = (result.password != nil)
+                    self.keychainErrorMessage = result.password != nil ? nil : result.message
+                }
+            }
+        }
+    }
+
+    /// Update state immediately after saving a new password inside the app.
+    public func markKeychainSaved(password: String) {
+        keychainPasswordExists = true
+        keychainAccessible = true
+        keychainCheckCompleted = true
+        keychainErrorMessage = nil
+        daemon?.updateCachedPassword(password)
+    }
+
     // MARK: - Identity Management
 
     public func refreshIdentities() {
@@ -108,18 +140,29 @@ public final class AppState: ObservableObject {
     // MARK: - Permissions
 
     public func refreshPermissions() {
-        cameraAuthorized = CameraController.isAuthorized
-        accessibilityAuthorized = checkAccessibility()
-        keychainPasswordExists = KeychainManager.exists()
+        let cam = CameraController.isAuthorized
+        let ax = checkAccessibility()
+        let kc = KeychainManager.exists()
+
+        if cameraAuthorized != cam { cameraAuthorized = cam }
+        if accessibilityAuthorized != ax { accessibilityAuthorized = ax }
+        if keychainPasswordExists != kc { keychainPasswordExists = kc }
     }
 
     /// Check if Accessibility permission is granted (required for CGEvent posting).
     private func checkAccessibility() -> Bool {
-        // AXIsProcessTrusted() returns true if the app has Accessibility permission
-        let trusted = AXIsProcessTrustedWithOptions(
-            [kAXTrustedCheckOptionPrompt.takeRetainedValue(): false] as CFDictionary
-        )
-        return trusted
+        return AXIsProcessTrusted() || CGPreflightPostEventAccess()
+    }
+
+    /// Trigger the native macOS Accessibility prompt for the current binary and open System Settings.
+    public func requestAccessibilityPermission() {
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
+        CGRequestPostEventAccess()
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+        refreshPermissions()
     }
 
     /// Whether onboarding is needed (missing permissions, password, or identities).
@@ -147,15 +190,15 @@ public final class AppState: ObservableObject {
 
         switch result {
         case .success:
-            Logger.shared.event("✅ Identity Verified: \(authName ?? "unknown")")
+            Logger.shared.event("Identity verified: \(authName ?? "unknown")")
         case .failed:
-            Logger.shared.warning("⚠️ Scan failed — no match or camera error")
+            Logger.shared.warning("Scan failed: no match or camera unavailable")
         case .rejected:
-            Logger.shared.info("🛑 Scan rejected by user")
+            Logger.shared.info("Scan rejected")
         case .aborted:
-            Logger.shared.info("🛑 Scan aborted — screen unlocked externally")
+            Logger.shared.info("Scan aborted: screen unlocked externally")
         case .timeout:
-            Logger.shared.info("⏱️ Scan timed out")
+            Logger.shared.info("Scan timed out")
         }
     }
 }
