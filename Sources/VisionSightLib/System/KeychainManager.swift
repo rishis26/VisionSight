@@ -59,8 +59,8 @@ public enum KeychainManager {
         }
     }
 
-    /// Retrieve the stored password from the Keychain.
-    public static func retrieve() -> String? {
+    /// Retrieve the stored password from the Keychain with OSStatus diagnostics.
+    public static func retrieveWithDiagnostics() -> (password: String?, status: OSStatus, message: String?) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -72,13 +72,22 @@ public enum KeychainManager {
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
 
-        guard status == errSecSuccess,
-              let data = result as? Data,
+        guard status == errSecSuccess else {
+            let msg = SecCopyErrorMessageString(status, nil) as String? ?? "Unknown error"
+            return (nil, status, "OSStatus \(status): \(msg)")
+        }
+
+        guard let data = result as? Data,
               let password = String(data: data, encoding: .utf8)
         else {
-            return nil
+            return (nil, errSecDecode, "Failed to decode stored Keychain password")
         }
-        return password
+        return (password, errSecSuccess, nil)
+    }
+
+    /// Retrieve the stored password from the Keychain.
+    public static func retrieve() -> String? {
+        retrieveWithDiagnostics().password
     }
 
     /// Delete the stored password from the Keychain.
