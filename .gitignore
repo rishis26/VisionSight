@@ -9,6 +9,7 @@ Packages/
 
 # Build Output
 VisionSight.app/
+*.dmg
 *.xcodeproj
 *.xcworkspace
 
