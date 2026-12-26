@@ -7,78 +7,100 @@ struct MenuBarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Image(systemName: "faceid")
-                    .font(.title2)
-                    .foregroundStyle(.blue)
-                VStack(alignment: .leading, spacing: 2) {
+            // Header
+            HStack(spacing: 10) {
+                VisionSightLogoView(size: 38, isActive: appState.isDaemonRunning)
+
+                VStack(alignment: .leading, spacing: 1) {
                     Text("VisionSight")
                         .font(.headline)
-                    Text(appState.isDaemonRunning ? "Protection Active" : "Protection Inactive")
-                        .font(.caption)
+                    Text(appState.isDaemonRunning ? "Protection Active" : "Protection Paused")
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(appState.isDaemonRunning ? .green : .secondary)
                 }
+
                 Spacer()
+
                 Toggle("", isOn: Binding(
                     get: { appState.isDaemonRunning },
                     set: { _ in appState.toggleDaemon() }
                 ))
+                .labelsHidden()
                 .toggleStyle(.switch)
+                .controlSize(.small)
             }
-            .padding(.bottom, 4)
+            .padding(.bottom, 2)
 
             Divider()
 
-            VStack(alignment: .leading, spacing: 6) {
+            // Info Rows
+            VStack(spacing: 8) {
                 HStack {
-                    Text("State:")
+                    Text("State")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Text(appState.daemonState.rawValue)
-                        .font(.caption.bold())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(stateColor.opacity(0.2))
-                        .foregroundStyle(stateColor)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                    Text(appState.daemonState.rawValue.capitalized)
+                        .font(.caption.weight(.semibold))
                 }
 
                 if let lastAuth = appState.lastAuthName {
                     HStack {
-                        Text("Last Verified:")
+                        Text("Last Unlock")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
                         Text(lastAuth)
-                            .font(.caption.bold())
+                            .font(.caption.weight(.semibold))
                     }
                 }
 
                 HStack {
-                    Text("Identities:")
+                    Text("Profiles")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Text("\(appState.identities.count) registered")
+                    Text("\(appState.identities.count)")
+                        .font(.caption.weight(.semibold))
+                }
+
+                HStack {
+                    Text("Attention")
                         .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(appState.config.requireAttention ? "On" : "Off")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(appState.config.requireAttention ? .green : .secondary)
+                }
+
+                HStack {
+                    Text("Anti-Spoofing")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(appState.config.antiSpoofing ? "On" : "Off")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(appState.config.antiSpoofing ? .green : .secondary)
                 }
             }
-            .font(.subheadline)
+            .padding(.vertical, 2)
 
             Divider()
 
+            // Action
             Button {
+                NSApp.setActivationPolicy(.regular)
                 openWindow(id: "dashboard")
+                for window in NSApp.windows where window.canBecomeMain {
+                    window.makeKeyAndOrderFront(nil)
+                }
                 NSApp.activate(ignoringOtherApps: true)
             } label: {
-                Label("Open Dashboard", systemImage: "macwindow")
+                Label("Open VisionSight...", systemImage: "macwindow")
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(.plain)
-
-            Button {
-                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-            } label: {
-                Label("Settings...", systemImage: "gearshape")
-            }
-            .buttonStyle(.plain)
+            .liquidGlassButton()
 
             Divider()
 
@@ -87,19 +109,23 @@ struct MenuBarView: View {
                 NSApp.terminate(nil)
             }
             .buttonStyle(.plain)
+            .font(.subheadline.weight(.medium))
             .foregroundStyle(.red)
         }
         .padding(16)
-        .frame(width: 260)
-    }
-
-    private var stateColor: Color {
-        switch appState.daemonState {
-        case .offline: return .gray
-        case .idle: return .blue
-        case .scanning: return .cyan
-        case .cooldown: return .purple
-        case .locked: return .orange
+        .frame(width: 272)
+        .fixedSize(horizontal: true, vertical: true)
+        .background(Color(red: 0.96, green: 0.98, blue: 1.0).opacity(0.55))
+        .onAppear {
+            appState.onUnlockSucceeded = { userName, duration in
+                UnlockOverlayController.shared.show(
+                    userName: userName,
+                    durationSeconds: duration
+                )
+            }
+            if !appState.needsOnboarding && !appState.isDaemonRunning {
+                appState.startDaemon()
+            }
         }
     }
 }
