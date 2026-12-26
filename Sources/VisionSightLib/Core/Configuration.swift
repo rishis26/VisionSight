@@ -11,11 +11,20 @@ public struct Configuration: Codable {
     public var cameraIndex: Int = 0
 
     /// Face recognition tolerance — lower values are stricter.
-    /// A value of 0.55 is a reasonable default for most lighting conditions.
-    public var tolerance: Double = 0.55
+    /// 0.50 balances lookalike rejection (via 16-point Geometry Lock) with glasses and dim lighting.
+    public var tolerance: Double = 0.50
 
     /// Whether automatic unlock on face recognition is enabled.
     public var autoUnlock: Bool = true
+
+    /// Show a native macOS Notification Center banner after Face ID unlocks the Mac.
+    public var unlockNotifications: Bool = true
+
+    /// Require attention: user must be looking directly into camera with eyes open.
+    public var requireAttention: Bool = true
+
+    /// Anti-spoofing protection: rejects printed photos and static phone screens.
+    public var antiSpoofing: Bool = true
 
     /// Minimum seconds to wait between consecutive unlock attempts.
     public var cooldownSeconds: Int = 10
@@ -34,8 +43,11 @@ public struct Configuration: Codable {
 
     public init(
         cameraIndex: Int = 0,
-        tolerance: Double = 0.55,
+        tolerance: Double = 0.50,
         autoUnlock: Bool = true,
+        unlockNotifications: Bool = true,
+        requireAttention: Bool = true,
+        antiSpoofing: Bool = true,
         cooldownSeconds: Int = 10,
         scanTimeoutSeconds: Int = 6,
         resolution: Resolution = .standard
@@ -43,9 +55,25 @@ public struct Configuration: Codable {
         self.cameraIndex = cameraIndex
         self.tolerance = tolerance
         self.autoUnlock = autoUnlock
+        self.unlockNotifications = unlockNotifications
+        self.requireAttention = requireAttention
+        self.antiSpoofing = antiSpoofing
         self.cooldownSeconds = cooldownSeconds
         self.scanTimeoutSeconds = scanTimeoutSeconds
         self.resolution = resolution
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.cameraIndex = try container.decodeIfPresent(Int.self, forKey: .cameraIndex) ?? 0
+        self.tolerance = try container.decodeIfPresent(Double.self, forKey: .tolerance) ?? 0.50
+        self.autoUnlock = try container.decodeIfPresent(Bool.self, forKey: .autoUnlock) ?? true
+        self.unlockNotifications = try container.decodeIfPresent(Bool.self, forKey: .unlockNotifications) ?? true
+        self.requireAttention = try container.decodeIfPresent(Bool.self, forKey: .requireAttention) ?? true
+        self.antiSpoofing = try container.decodeIfPresent(Bool.self, forKey: .antiSpoofing) ?? true
+        self.cooldownSeconds = try container.decodeIfPresent(Int.self, forKey: .cooldownSeconds) ?? 10
+        self.scanTimeoutSeconds = try container.decodeIfPresent(Int.self, forKey: .scanTimeoutSeconds) ?? 6
+        self.resolution = try container.decodeIfPresent(Resolution.self, forKey: .resolution) ?? .standard
     }
 
     // MARK: - Persistence
